@@ -1,0 +1,59 @@
+name: Test and build APK
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      GODOT: 4.4.1
+    defaults:
+      run:
+        working-directory: libya-conflict
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: "17" }
+      - name: Unpack the project
+        working-directory: .
+        run: unzip -qo "$(ls *.zip | head -n 1)"
+      - name: Download Godot and export templates
+        run: |
+          cd "$RUNNER_TEMP"
+          base=https://github.com/godotengine/godot/releases/download/$GODOT-stable
+          curl -sSLfO $base/Godot_v$GODOT-stable_linux.x86_64.zip
+          curl -sSLfO $base/Godot_v$GODOT-stable_export_templates.tpz
+          unzip -q Godot_v$GODOT-stable_linux.x86_64.zip
+          sudo mv Godot_v$GODOT-stable_linux.x86_64 /usr/local/bin/godot
+          mkdir -p ~/.local/share/godot/export_templates/$GODOT.stable
+          unzip -q Godot_v$GODOT-stable_export_templates.tpz
+          mv templates/* ~/.local/share/godot/export_templates/$GODOT.stable/
+          rm -rf templates *.tpz *.zip
+      - name: Import assets and check scripts
+        run: |
+          godot --headless --path . --import 2>&1 | tee import.log
+          ! grep -E "SCRIPT ERROR|Parse Error" import.log
+      - name: Two-player network test
+        run: |
+          timeout 60 godot --headless --path . -- --autotest=host > host.log 2>&1 &
+          H=$!
+          sleep 3
+          timeout 60 godot --headless --path . -- --autotest=join 2>&1 | tee join.log
+          wait $H || { cat host.log; exit 1; }
+          cat host.log
+          grep -q "CLIENT OK" join.log
+          ! grep -E "SCRIPT ERROR|Parse Error" host.log join.log
+      - name: Build APK
+        run: |
+          keytool -genkeypair -keystore $HOME/debug.keystore -storepass android -keypass android -alias androiddebugkey -dname "CN=Android Debug" -keyalg RSA -validity 9999
+          mkdir -p ~/.config/godot build
+          printf '[gd_resource type="EditorSettings" format=3]\n\n[resource]\nexport/android/android_sdk_path = "%s"\nexport/android/java_sdk_path = "%s"\n' "$ANDROID_HOME" "$JAVA_HOME" > ~/.config/godot/editor_settings-4.4.tres
+          export GODOT_ANDROID_KEYSTORE_DEBUG_PATH=$HOME/debug.keystore
+          export GODOT_ANDROID_KEYSTORE_DEBUG_USER=androiddebugkey
+          export GODOT_ANDROID_KEYSTORE_DEBUG_PASSWORD=android
+          godot --headless --path . --export-debug Android build/LibyaConflict.apk
+          test -s build/LibyaConflict.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LibyaConflict-APK
+          path: libya-conflict/build/LibyaConflict.apk
